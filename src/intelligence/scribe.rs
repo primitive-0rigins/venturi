@@ -495,6 +495,8 @@ pub struct ExitEvent {
 pub struct RetrievalProof {
     pub retrieval_audit_id: String,
     pub actor_id: Option<String>,
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub mode: String,
     pub query: String,
     pub filters_applied: serde_json::Value,
@@ -508,8 +510,10 @@ pub struct RetrievalProof {
 }
 
 impl RetrievalProof {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         actor_id: Option<&str>,
+        namespace: Option<&str>,
         mode: &str,
         query: &str,
         filters_applied: serde_json::Value,
@@ -520,6 +524,7 @@ impl RetrievalProof {
         Self {
             retrieval_audit_id: Uuid::new_v4().to_string(),
             actor_id: actor_id.map(String::from),
+            namespace: namespace.map(String::from),
             mode: mode.to_string(),
             query: query.to_string(),
             filters_applied,

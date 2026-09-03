@@ -195,12 +195,13 @@ impl<'a> Sweeper<'a> {
             .sweep_checkpoint(USEFULNESS_FEEDBACK_CHECKPOINT)?
             .unwrap_or_else(|| USEFULNESS_FEEDBACK_EPOCH.to_string());
         let (events, last_ts) = self.scribe.exit_events_since(&since)?;
-        if !events.is_empty() {
-            self.librarian.apply_exit_feedback(&events)?;
-        }
-        if let Some(last_ts) = last_ts {
-            self.librarian
-                .set_sweep_checkpoint(USEFULNESS_FEEDBACK_CHECKPOINT, &last_ts)?;
+        if !events.is_empty() || last_ts.is_some() {
+            self.librarian.apply_exit_feedback_and_checkpoint(
+                &events,
+                last_ts
+                    .as_deref()
+                    .map(|cursor| (USEFULNESS_FEEDBACK_CHECKPOINT, cursor)),
+            )?;
         }
 
         let orbs_changed = self.librarian.lifecycle_sweep(cfg)?;

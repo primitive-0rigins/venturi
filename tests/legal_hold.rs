@@ -88,6 +88,11 @@ fn expiry_tombstones_catalog_and_removes_bytes_and_key() {
         )
         .unwrap();
     assert_eq!(key_count, 0);
+
+    assert!(matches!(
+        v.document_by_parent_id(&result.parent_id, None),
+        Err(TunnelError::OrbNotFound { .. })
+    ));
 }
 
 #[test]

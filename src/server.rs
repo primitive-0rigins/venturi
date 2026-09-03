@@ -1253,6 +1253,15 @@ async fn audit(
             (StatusCode::NOT_FOUND, body.to_string())
         })?;
 
+    match proof.namespace.as_deref() {
+        Some(namespace) if namespace == query.namespace => {}
+        Some(_) => return Err((StatusCode::NOT_FOUND, "retrieval proof not found".into())),
+        // Proofs created by a legacy global retrieval have no namespace. They
+        // may only be inspected by an all-namespaces credential, including
+        // when no rows were selected to derive ownership from.
+        None => ensure_global_access(&auth)?,
+    }
+
     for parent_id in &proof.selected_parent_ids {
         ensure_parent_namespace(&state, &auth, parent_id, &query.namespace).await?;
     }

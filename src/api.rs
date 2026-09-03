@@ -338,8 +338,9 @@ impl Venturi {
             .gatekeeper
             .scribe()
             .record_retrieval(query, "context", agent_id, &orb_ids);
-        let audit_id = self.record_retrieval_proof(
+        let audit_id = self.record_retrieval_proof_with_namespace(
             agent_id,
+            namespace,
             "context",
             query,
             serde_json::json!({"top_k": effective_k}),
@@ -827,8 +828,9 @@ impl Venturi {
             agent_id,
             &orb_ids,
         );
-        let audit_id = self.record_retrieval_proof(
+        let audit_id = self.record_retrieval_proof_with_namespace(
             agent_id,
+            namespace,
             "structured",
             "structured",
             filters_applied,
@@ -890,8 +892,9 @@ impl Venturi {
             .gatekeeper
             .scribe()
             .record_retrieval("metadata", "metadata", agent_id, &orb_ids);
-        let audit_id = self.record_retrieval_proof(
+        let audit_id = self.record_retrieval_proof_with_namespace(
             agent_id,
+            namespace,
             "metadata",
             "metadata",
             filters_applied,
@@ -927,6 +930,11 @@ impl Venturi {
                 reason: "verdict must be 0 or 1".to_string(),
             });
         }
+        if has_duplicate_ids(orb_ids) || has_duplicate_ids(expected_orb_ids) {
+            return Err(TunnelError::GatekeeperRejected {
+                reason: "verdict orb IDs must be unique".to_string(),
+            });
+        }
         if !self
             .gatekeeper
             .librarian()
@@ -934,6 +942,15 @@ impl Venturi {
         {
             return Err(TunnelError::GatekeeperRejected {
                 reason: "verdict orb_ids must belong to parent_id".to_string(),
+            });
+        }
+        if !self
+            .gatekeeper
+            .librarian()
+            .orb_ids_belong_to_parent(parent_id, expected_orb_ids)?
+        {
+            return Err(TunnelError::GatekeeperRejected {
+                reason: "verdict expected_orb_ids must belong to parent_id".to_string(),
             });
         }
         self.gatekeeper
@@ -1434,10 +1451,33 @@ impl Venturi {
         selected_orb_ids: &[String],
         chain_complete: bool,
     ) -> Result<String, TunnelError> {
+        self.record_retrieval_proof_with_namespace(
+            agent_id,
+            None,
+            mode,
+            query,
+            filters_applied,
+            selected_orb_ids,
+            chain_complete,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_retrieval_proof_with_namespace(
+        &self,
+        agent_id: Option<&str>,
+        namespace: Option<&str>,
+        mode: &str,
+        query: &str,
+        filters_applied: serde_json::Value,
+        selected_orb_ids: &[String],
+        chain_complete: bool,
+    ) -> Result<String, TunnelError> {
         let selected_parent_ids = self.parent_ids_for_orbs(selected_orb_ids)?;
         let embedding_model_version = Some(self.gatekeeper.librarian().embedding_model_version());
         let mut proof = RetrievalProof::new(
             agent_id,
+            namespace,
             mode,
             query,
             filters_applied,
@@ -1460,6 +1500,11 @@ impl Venturi {
         }
         Ok(parent_ids)
     }
+}
+
+fn has_duplicate_ids(ids: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter().any(|id| !seen.insert(id))
 }
 
 fn configured_retention_policy() -> Option<RetentionPolicy> {

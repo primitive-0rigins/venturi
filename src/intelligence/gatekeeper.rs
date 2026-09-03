@@ -11,6 +11,10 @@ use crate::types::fact::{AnswerFact, Foresight};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+const MAX_METADATA_BYTES: usize = 16 * 1024;
+const MAX_FACTS_PER_INGEST: usize = 100;
+const MAX_FORESIGHTS_PER_INGEST: usize = 100;
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum ContentType {
     #[default]
@@ -299,7 +303,7 @@ impl Gatekeeper {
         };
 
         if self
-            .register_catalog(
+            .finalize_catalog_registration(
                 &entry.orb_ids,
                 &key_id,
                 &entry.parent_id,
@@ -311,19 +315,6 @@ impl Gatekeeper {
         {
             return false; // still failing — retried again on next startup
         }
-        let _ = self.journal.mark_catalog_registered(&entry.parent_id);
-        if req.classification != "secret" {
-            let _ = self
-                .graph
-                .ingest_summary(&entry.parent_id, Self::indexing_summary(&req));
-        }
-        let _ = self.scribe.record_ingestion(
-            &req.agent_id,
-            &entry.parent_id,
-            entry.expected_n,
-            &req.summary,
-            GatekeeperResult::Pass,
-        );
         true
     }
 
@@ -343,34 +334,16 @@ impl Gatekeeper {
             return Err(e);
         }
 
-        if self
-            .register_catalog(
-                &sealed.orb_ids,
-                &sealed.key_id,
-                &parent_id,
-                chain_length,
-                req,
-                namespace,
-            )
-            .is_ok()
-        {
-            // Only mark the catalog as registered on success — leaving it
-            // unmarked on failure is what lets reconcile_catalog() find and
-            // replay it later instead of the orb becoming permanently
-            // durable-but-unfindable.
-            let _ = self.journal.mark_catalog_registered(&parent_id);
-        }
-        if req.classification != "secret" {
-            let _ = self
-                .graph
-                .ingest_summary(&parent_id, Self::indexing_summary(req));
-        }
-        let _ = self.scribe.record_ingestion(
-            &req.agent_id,
+        // The sealed chain is already durable. Leave every post-commit stage
+        // unregistered on failure so startup reconciliation retries all of
+        // catalog, graph, and audit registration together.
+        let _ = self.finalize_catalog_registration(
+            &sealed.orb_ids,
+            &sealed.key_id,
             &parent_id,
             chain_length,
-            &req.summary,
-            GatekeeperResult::Pass,
+            req,
+            namespace,
         );
 
         Ok(IngestionResult {
@@ -424,6 +397,40 @@ impl Gatekeeper {
         ] {
             if value.trim().is_empty() {
                 return Self::reject(&format!("{} is required", field));
+            }
+            if value.len() > MAX_METADATA_BYTES {
+                return Self::reject(&format!("{} exceeds {} bytes", field, MAX_METADATA_BYTES));
+            }
+        }
+
+        if req
+            .summary_model
+            .as_ref()
+            .is_some_and(|value| value.len() > MAX_METADATA_BYTES)
+        {
+            return Self::reject("summary_model exceeds metadata size limit");
+        }
+        if req.answer_facts.len() + req.answer_fact_atoms.len() > MAX_FACTS_PER_INGEST {
+            return Self::reject("answer facts exceed per-ingestion limit");
+        }
+        if req.foresights.len() > MAX_FORESIGHTS_PER_INGEST {
+            return Self::reject("foresights exceed per-ingestion limit");
+        }
+        for fact in &req.answer_facts {
+            if fact.trim().is_empty() || fact.len() > MAX_METADATA_BYTES {
+                return Self::reject("answer fact is empty or exceeds metadata size limit");
+            }
+        }
+        for fact in &req.answer_fact_atoms {
+            if fact.fact.trim().is_empty() || fact.fact.len() > MAX_METADATA_BYTES {
+                return Self::reject("answer fact is empty or exceeds metadata size limit");
+            }
+            if fact
+                .verified_by
+                .as_ref()
+                .is_some_and(|value| value.len() > MAX_METADATA_BYTES)
+            {
+                return Self::reject("verified_by exceeds metadata size limit");
             }
         }
 
@@ -538,9 +545,35 @@ impl Gatekeeper {
         Ok(())
     }
 
+    fn finalize_catalog_registration(
+        &mut self,
+        orb_ids: &[String],
+        key_id: &str,
+        parent_id: &str,
+        chain_length: u32,
+        req: &IngestionRequest,
+        namespace: &str,
+    ) -> Result<(), TunnelError> {
+        self.register_catalog(orb_ids, key_id, parent_id, chain_length, req, namespace)?;
+        if req.classification != "secret" {
+            self.graph
+                .ingest_summary(parent_id, Self::indexing_summary(req))?;
+        }
+        self.scribe.record_ingestion(
+            &req.agent_id,
+            parent_id,
+            chain_length,
+            &req.summary,
+            GatekeeperResult::Pass,
+        )?;
+        self.journal.mark_catalog_registered(parent_id)
+    }
+
     fn validate_foresights(foresights: &[Foresight]) -> Result<(), TunnelError> {
         for foresight in foresights {
-            if foresight.foresight_text.trim().is_empty() {
+            if foresight.foresight_text.trim().is_empty()
+                || foresight.foresight_text.len() > MAX_METADATA_BYTES
+            {
                 return Self::reject("foresight_text is required");
             }
             if foresight.relevant_from.trim().is_empty() {

@@ -679,9 +679,15 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             let _ = reply.send(venturi.chain_namespace(&parent_id));
         }
         VenturiCommand::Ingest(req, reply) => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.ingest(*req));
         }
         VenturiCommand::IngestInNamespace(req, namespace, reply) => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.ingest_in_namespace(*req, &namespace));
         }
         VenturiCommand::ContextWithOptionsAndProof {
@@ -692,6 +698,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.context_with_options_and_proof(
                 &query,
                 top_k,
@@ -709,6 +718,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             namespace,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.context_with_options_and_proof_in_namespace(
                 &query,
                 top_k,
@@ -724,6 +736,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.document_with_budget_and_proof(
                 &query,
                 max_tokens,
@@ -735,6 +750,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply
                 .send(venturi.document_by_parent_id_with_proof(&parent_id, agent_id.as_deref()));
         }
@@ -764,6 +782,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ =
                 reply.send(venturi.graph_query_with_proof(&query, max_hops, agent_id.as_deref()));
         }
@@ -775,6 +796,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ =
                 reply.send(venturi.consensus(&query, &modes, top_k, max_hops, agent_id.as_deref()));
         }
@@ -786,6 +810,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.temporal_with_budget_and_proof(
                 &subject,
                 &from,
@@ -800,6 +827,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.structured_with_budget_and_proof(
                 filter,
                 max_tokens,
@@ -813,6 +843,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             namespace,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.structured_with_budget_and_proof_in_namespace(
                 filter,
                 max_tokens,
@@ -825,6 +858,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             agent_id,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.metadata_with_proof(filter, agent_id.as_deref()));
         }
         VenturiCommand::MetadataWithProofInNamespace {
@@ -833,6 +869,9 @@ fn handle_command(venturi: &mut Venturi, cmd: VenturiCommand) {
             namespace,
             reply,
         } => {
+            if reply.is_closed() {
+                return;
+            }
             let _ = reply.send(venturi.metadata_with_proof_in_namespace(
                 filter,
                 agent_id.as_deref(),

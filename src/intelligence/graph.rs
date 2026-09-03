@@ -172,8 +172,7 @@ impl KnowledgeGraph {
     /// `edge_id` is derived deterministically from `(parent_id, sorted members)` rather than a
     /// fresh UUID, so a repeat call for the same chain and member set (the gatekeeper's crash
     /// recovery path replays `ingest_summary` for a parent_id it already processed — see
-    /// `gatekeeper.rs::reconcile_catalog`) increments `weight` as an observation count instead of
-    /// inserting a duplicate row. Dedup is scoped to `(parent_id, members)`, not just `members`,
+    /// `gatekeeper.rs::reconcile_catalog`) is idempotent. Dedup is scoped to `(parent_id, members)`, not just `members`,
     /// because `eject_chain` deletes hyperedges by `parent_id`; merging across parent_ids would
     /// make ejecting one chain silently delete observations that belong to another.
     fn write_hyperedge(
@@ -195,7 +194,7 @@ impl KnowledgeGraph {
             .execute(
                 "INSERT INTO hyperedges (edge_id, parent_id, members, weight)
                  VALUES (?1, ?2, ?3, 1.0)
-                 ON CONFLICT(edge_id) DO UPDATE SET weight = weight + 1.0",
+                 ON CONFLICT(edge_id) DO NOTHING",
                 params![edge_id, parent_id, members_json],
             )
             .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
@@ -672,10 +671,10 @@ mod tests {
     use super::*;
 
     /// `reconcile_catalog` (gatekeeper.rs) can replay `ingest_summary` for a parent_id it
-    /// already processed after a crash. That must reinforce the existing hyperedge, not
-    /// duplicate it.
+    /// already processed after a crash. That must not duplicate or inflate the
+    /// existing hyperedge's observation weight.
     #[test]
-    fn write_hyperedge_dedups_by_parent_and_members_incrementing_weight() {
+    fn write_hyperedge_dedups_by_parent_and_members_without_inflating_weight() {
         let graph = KnowledgeGraph::open(":memory:", "http://127.0.0.1:9").unwrap();
         graph
             .ingest_summary("parent-1", "Alpha Beta chain")
@@ -694,7 +693,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(count, 1);
-        assert_eq!(weight, 2.0);
+        assert_eq!(weight, 1.0);
     }
 
     /// The same crash-recovery replay hazard applies to pairwise edges: a repeat call for the

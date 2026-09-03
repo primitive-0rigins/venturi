@@ -10,6 +10,7 @@ use std::time::Duration;
 const HYPE_FACT_IDX_OFFSET: i64 = 1_000_000;
 const DEFAULT_EMBED_MODEL: &str = "nomic-embed-text";
 const DEFAULT_EMBED_DIM: usize = 768;
+const EMBEDDING_RETRY_SECS: u64 = 60 * 60;
 
 /// Minimum Beta-Bernoulli posterior mean (`alpha / (alpha + beta)`) over EXIT verdicts for an
 /// orb's recency-stale content to be exempted from cold demotion. See
@@ -269,6 +270,7 @@ impl Librarian {
     }
 
     fn process_summary_queue(&mut self) -> Result<u32, TunnelError> {
+        let retry_after = format!("{}Z", now_secs().saturating_sub(EMBEDDING_RETRY_SECS));
         let pending: Vec<(String, String)> = {
             let mut stmt = self
                 .conn
@@ -276,14 +278,14 @@ impl Librarian {
                     "SELECT q.orb_id, q.summary
                      FROM embedding_queue q
                      JOIN orbs o ON o.orb_id = q.orb_id
-                     WHERE q.attempts < 3
+                     WHERE (q.attempts < 3 OR q.queued_at < ?1)
                        AND o.classification != 'secret'
                        AND o.expired_at IS NULL
                      LIMIT 10",
                 )
                 .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
             let rows = stmt
-                .query_map([], |row| {
+                .query_map(params![retry_after], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(|e| TunnelError::DatabaseError(e.to_string()))?
@@ -316,8 +318,10 @@ impl Librarian {
                 Err(_) => {
                     self.conn
                         .execute(
-                            "UPDATE embedding_queue SET attempts = attempts + 1 WHERE orb_id = ?1",
-                            params![orb_id],
+                            "UPDATE embedding_queue
+                             SET attempts = attempts + 1, queued_at = ?1
+                             WHERE orb_id = ?2",
+                            params![now_iso(), orb_id],
                         )
                         .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
                 }
@@ -358,9 +362,10 @@ impl Librarian {
                 Err(_) => {
                     self.conn
                         .execute(
-                            "UPDATE fact_queue SET attempts = attempts + 1
-                             WHERE orb_id = ?1 AND fact_idx = ?2 AND source = ?3",
-                            params![orb_id, fact_idx, source],
+                            "UPDATE fact_queue
+                             SET attempts = attempts + 1, queued_at = ?1
+                             WHERE orb_id = ?2 AND fact_idx = ?3 AND source = ?4",
+                            params![now_iso(), orb_id, fact_idx, source],
                         )
                         .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
                 }
@@ -370,20 +375,21 @@ impl Librarian {
     }
 
     fn pending_fact_queue(&self) -> Result<Vec<(String, i64, String, String)>, TunnelError> {
+        let retry_after = format!("{}Z", now_secs().saturating_sub(EMBEDDING_RETRY_SECS));
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT q.orb_id, q.fact_idx, q.fact_text, q.source
                  FROM fact_queue q
                  JOIN orbs o ON o.orb_id = q.orb_id
-                 WHERE q.attempts < 3
+                 WHERE (q.attempts < 3 OR q.queued_at < ?1)
                    AND o.classification != 'secret'
                    AND o.expired_at IS NULL
                  LIMIT 5",
             )
             .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
         let rows = stmt
-            .query_map([], |row| {
+            .query_map(params![retry_after], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
@@ -610,9 +616,10 @@ impl Librarian {
     /// Deduplicates by orb_id — takes the highest score when multiple embeddings
     /// (summary + fact atoms) map to the same orb.
     pub fn similarity_search(&self, query: &str, top_k: usize) -> Result<Vec<String>, TunnelError> {
-        let keyword_ranked = self.fts_search(query, top_k * 4)?;
+        let candidate_limit = top_k.saturating_mul(4);
+        let keyword_ranked = self.fts_search(query, candidate_limit)?;
         let vector_ranked = match self.embed(query) {
-            Ok(query_emb) => self.vector_scan_search(&query_emb, top_k * 4)?,
+            Ok(query_emb) => self.vector_scan_search(&query_emb, candidate_limit)?,
             Err(error) if keyword_ranked.is_empty() => return Err(error),
             Err(_) => Vec::new(),
         };
@@ -625,7 +632,19 @@ impl Librarian {
         top_k: usize,
         namespace: &str,
     ) -> Result<Vec<String>, TunnelError> {
-        let candidates = self.similarity_search(query, top_k.saturating_mul(8))?;
+        // Score the complete active candidate set before filtering. A fixed
+        // global overscan can be filled entirely by other namespaces and
+        // silently hide valid matches in this one.
+        let candidate_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM orbs
+                 WHERE expired_at IS NULL AND classification != 'secret'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
+        let candidates = self.similarity_search(query, candidate_count as usize)?;
         let mut scoped = Vec::with_capacity(top_k);
         for orb_id in candidates {
             let in_namespace: bool = self.conn.query_row(
@@ -663,7 +682,7 @@ impl Librarian {
             .conn
             .prepare(
                 "SELECT orb_id, key_id, parent_id, sequence, chain_length, tier, format
-             FROM orbs WHERE parent_id = ?1 ORDER BY sequence ASC",
+             FROM orbs WHERE parent_id = ?1 AND expired_at IS NULL ORDER BY sequence ASC",
             )
             .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
 
@@ -932,6 +951,50 @@ impl Librarian {
         Ok(updated)
     }
 
+    /// Apply verdict feedback and advance its cursor in one catalog transaction.
+    /// This prevents a crash after the updates but before the cursor write from
+    /// counting the same EXIT events again on the next lifecycle sweep.
+    pub fn apply_exit_feedback_and_checkpoint(
+        &self,
+        events: &[ExitEvent],
+        checkpoint: Option<(&str, &str)>,
+    ) -> Result<u32, TunnelError> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
+        let mut updated = 0u32;
+        for event in events {
+            let success: f64 = if event.verdict == 1 { 1.0 } else { 0.0 };
+            let failure: f64 = 1.0 - success;
+            for orb_id in &event.orb_ids {
+                let changed = tx
+                    .execute(
+                        "UPDATE orbs
+                         SET usefulness_alpha = usefulness_alpha + ?1,
+                             usefulness_beta = usefulness_beta + ?2,
+                             usefulness_score =
+                                 (usefulness_alpha + ?1) / (usefulness_alpha + usefulness_beta + ?1 + ?2)
+                         WHERE orb_id = ?3 AND expired_at IS NULL",
+                        params![success, failure, orb_id],
+                    )
+                    .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
+                updated += changed as u32;
+            }
+        }
+        if let Some((name, cursor)) = checkpoint {
+            tx.execute(
+                "INSERT INTO sweep_checkpoints (name, last_ts) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET last_ts = excluded.last_ts",
+                params![name, cursor],
+            )
+            .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
+        Ok(updated)
+    }
+
     pub fn lifecycle_sweep(&self, cfg: &LifecycleConfig) -> Result<u32, TunnelError> {
         if !cfg.enabled {
             return Ok(0);
@@ -1130,29 +1193,29 @@ impl Librarian {
         for orb_id in &orb_ids {
             self.conn
                 .execute("DELETE FROM fact_queue WHERE orb_id = ?1", params![orb_id])
-                .ok();
+                .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
             self.conn
                 .execute(
                     "DELETE FROM fact_embeddings WHERE orb_id = ?1",
                     params![orb_id],
                 )
-                .ok();
+                .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
             self.conn
                 .execute(
                     "DELETE FROM embedding_queue WHERE orb_id = ?1",
                     params![orb_id],
                 )
-                .ok();
+                .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
             self.conn
                 .execute("DELETE FROM fts_orbs WHERE orb_id = ?1", params![orb_id])
-                .ok();
+                .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
             if self.sqlite_vec_loaded {
                 self.conn
                     .execute(
                         "DELETE FROM embeddings_vec WHERE id = ?1 OR id GLOB ?2",
                         params![summary_vector_id(orb_id), format!("f:*:{}:*", orb_id)],
                     )
-                    .ok();
+                    .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
             }
         }
 

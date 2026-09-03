@@ -598,6 +598,19 @@ fn verdict_rejects_invalid_values_and_cross_chain_orbs() {
         v.record_verdict(&first.parent_id, &second.orb_ids, &[], 1),
         Err(TunnelError::GatekeeperRejected { .. })
     ));
+    assert!(matches!(
+        v.record_verdict(
+            &first.parent_id,
+            &[first.orb_ids[0].clone(), first.orb_ids[0].clone()],
+            &[],
+            1,
+        ),
+        Err(TunnelError::GatekeeperRejected { .. })
+    ));
+    assert!(matches!(
+        v.record_verdict(&first.parent_id, &first.orb_ids, &second.orb_ids, 1),
+        Err(TunnelError::GatekeeperRejected { .. })
+    ));
 }
 
 /// Structured mode returns orbs matching exact metadata filter.
@@ -772,6 +785,19 @@ fn chunk_size_limit_enforced() {
     let req = test_request("oversized chunk", vec![b"this is 17 bytes!".to_vec()]);
     let result = v.ingest(req);
     assert!(result.is_err(), "oversized chunk must be rejected");
+}
+
+#[test]
+fn ingestion_rejects_oversized_catalog_metadata() {
+    let dir = TempDir::new().unwrap();
+    let mut v = Venturi::open(test_config(&dir)).unwrap();
+    let mut req = test_request("metadata cap", vec![b"content".to_vec()]);
+    req.answer_facts = vec!["x".repeat(16 * 1024 + 1)];
+
+    assert!(matches!(
+        v.ingest(req),
+        Err(TunnelError::GatekeeperRejected { .. })
+    ));
 }
 
 /// `max_rehydration_bytes` is documented as a hard cap ("security
