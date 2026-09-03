@@ -853,6 +853,30 @@ impl Librarian {
         Ok(tiers)
     }
 
+    /// Verify that every recorded verdict orb belongs to the asserted chain.
+    /// Verdict feedback updates tiers by orb ID, so accepting a cross-chain ID
+    /// would let one chain's feedback alter another's usefulness score.
+    pub fn orb_ids_belong_to_parent(
+        &self,
+        parent_id: &str,
+        orb_ids: &[String],
+    ) -> Result<bool, TunnelError> {
+        for orb_id in orb_ids {
+            let belongs: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM orbs WHERE orb_id = ?1 AND parent_id = ?2)",
+                    params![orb_id, parent_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
+            if !belongs {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Reads the last-processed EXIT cursor for a named sweep checkpoint (`None` on first run).
     pub fn sweep_checkpoint(&self, name: &str) -> Result<Option<String>, TunnelError> {
         self.conn

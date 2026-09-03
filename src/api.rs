@@ -922,6 +922,20 @@ impl Venturi {
         expected_orb_ids: &[String],
         verdict: u8,
     ) -> Result<(), TunnelError> {
+        if verdict > 1 {
+            return Err(TunnelError::GatekeeperRejected {
+                reason: "verdict must be 0 or 1".to_string(),
+            });
+        }
+        if !self
+            .gatekeeper
+            .librarian()
+            .orb_ids_belong_to_parent(parent_id, orb_ids)?
+        {
+            return Err(TunnelError::GatekeeperRejected {
+                reason: "verdict orb_ids must belong to parent_id".to_string(),
+            });
+        }
         self.gatekeeper
             .scribe()
             .record_exit(parent_id, orb_ids, expected_orb_ids, verdict)

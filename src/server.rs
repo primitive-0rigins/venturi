@@ -1203,6 +1203,7 @@ async fn verdict(
     Extension(auth): Extension<AuthenticatedKey>,
     Json(body): Json<VerdictBody>,
 ) -> Result<Json<OkResponse>, (StatusCode, String)> {
+    enforce_rate_limit(&state, &auth.name, RateLimitedOp::Ingest)?;
     ensure_parent_namespace(&state, &auth, &body.parent_id, &body.namespace).await?;
     state
         .venturi
@@ -1900,6 +1901,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn verdict_uses_the_write_rate_limit() {
+        let (router, _dir) = test_router_with_rate_limits(
+            vec![ApiKey {
+                name: "writer".to_string(),
+                value: "writer-key".to_string(),
+                scope: Scope::Write,
+                namespaces: vec!["default".to_string()],
+            }],
+            RateLimitConfig {
+                ingest_limit: 1,
+                retrieval_limit: 1,
+                window: Duration::from_secs(60),
+            },
+        );
+        let body = serde_json::json!({
+            "namespace": "default",
+            "parent_id": "missing-parent",
+            "orb_ids": [],
+            "verdict": 1,
+        });
+        let first = router
+            .clone()
+            .oneshot(json_request("POST", "/verdict", "writer-key", body.clone()))
+            .await
+            .unwrap();
+        assert_ne!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let second = router
+            .oneshot(json_request("POST", "/verdict", "writer-key", body))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     // ── streamed document retrieval (roadmap B2) ──────────────────────────

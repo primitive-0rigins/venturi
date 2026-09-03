@@ -576,6 +576,30 @@ fn verdict_signal_fires() {
         .expect("record_verdict negative failed");
 }
 
+#[test]
+fn verdict_rejects_invalid_values_and_cross_chain_orbs() {
+    let dir = TempDir::new().unwrap();
+    let mut v = Venturi::open(test_config(&dir)).expect("open failed");
+    let first = v
+        .ingest(test_request("first verdict chain", vec![b"first".to_vec()]))
+        .unwrap();
+    let second = v
+        .ingest(test_request(
+            "second verdict chain",
+            vec![b"second".to_vec()],
+        ))
+        .unwrap();
+
+    assert!(matches!(
+        v.record_verdict(&first.parent_id, &first.orb_ids, &[], 2),
+        Err(TunnelError::GatekeeperRejected { .. })
+    ));
+    assert!(matches!(
+        v.record_verdict(&first.parent_id, &second.orb_ids, &[], 1),
+        Err(TunnelError::GatekeeperRejected { .. })
+    ));
+}
+
 /// Structured mode returns orbs matching exact metadata filter.
 #[test]
 fn structured_retrieval_by_topic() {
