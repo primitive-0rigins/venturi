@@ -147,22 +147,33 @@ impl<'a> Sweeper<'a> {
                 continue;
             }
 
-            let orb_ids = self.librarian.eject_chain(parent_id)?;
+            // Delete physical/key/graph state before tombstoning catalog rows.
+            // A failure therefore leaves the chain eligible for the next sweep.
+            let orb_ids: Vec<String> = self
+                .librarian
+                .fetch_chain(parent_id)?
+                .into_iter()
+                .map(|row| row.orb_id)
+                .collect();
             if orb_ids.is_empty() {
                 continue;
             }
 
             for orb_id in &orb_ids {
-                let _ = self.shelf.remove(orb_id);
+                self.shelf.remove(orb_id)?;
             }
 
             self.keystore.remove_by_parent(parent_id)?;
             self.graph.eject_chain(parent_id)?;
+            let ejected = self.librarian.eject_chain(parent_id)?;
+            if ejected.is_empty() {
+                continue;
+            }
             let _ = self
                 .scribe
                 .record_retention_decision(parent_id, "deleted_expired");
 
-            total_ejected += orb_ids.len() as u32;
+            total_ejected += ejected.len() as u32;
             chains_affected += 1;
         }
 

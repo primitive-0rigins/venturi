@@ -5,6 +5,7 @@ use crate::types::fact::{AnswerFact, Foresight};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::env;
+use std::time::Duration;
 
 const HYPE_FACT_IDX_OFFSET: i64 = 1_000_000;
 const DEFAULT_EMBED_MODEL: &str = "nomic-embed-text";
@@ -568,7 +569,8 @@ impl Librarian {
             "stream": false
         });
 
-        let resp = ureq::post(&format!("{}/api/generate", self.ollama_url))
+        let resp = ollama_agent()
+            .post(&format!("{}/api/generate", self.ollama_url))
             .set("Content-Type", "application/json")
             .send_json(body)
             .map_err(|e| TunnelError::DatabaseError(format!("ollama hype failed: {}", e)))?;
@@ -1309,7 +1311,8 @@ impl Librarian {
             "prompt": text
         });
 
-        let resp = ureq::post(&url)
+        let resp = ollama_agent()
+            .post(&url)
             .set("Content-Type", "application/json")
             .send_json(body)
             .map_err(|e| TunnelError::DatabaseError(format!("ollama embed failed: {}", e)))?;
@@ -1330,6 +1333,13 @@ impl Librarian {
 }
 
 // ── WHERE clause builder (shared by structured and metadata modes) ─────────────
+
+fn ollama_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .build()
+}
 
 fn build_where(filter: &StructuredFilter) -> (String, Vec<String>) {
     let mut conditions = Vec::new();

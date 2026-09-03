@@ -4,6 +4,7 @@ use crate::storage::permissions::restrict_database_files;
 use crate::types::error::TunnelError;
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Upper bound on cluster count for spectral community detection (roadmap: 5-10).
@@ -574,7 +575,8 @@ impl KnowledgeGraph {
             "format": "json"
         });
 
-        let resp = ureq::post(&url)
+        let resp = ollama_agent()
+            .post(&url)
             .set("Content-Type", "application/json")
             .send_json(body)
             .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
@@ -598,6 +600,13 @@ impl KnowledgeGraph {
             })
             .collect())
     }
+}
+
+fn ollama_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .build()
 }
 
 /// Simple fallback: extract capitalized words as entities when Ollama is down.

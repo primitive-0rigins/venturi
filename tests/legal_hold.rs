@@ -158,3 +158,36 @@ fn legal_hold_mutations_reject_unknown_chains() {
         ));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn expiry_keeps_chain_retryable_when_shelf_deletion_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_str().unwrap().to_string();
+    let mut v = Venturi::open(config(&dir)).unwrap();
+    let result = v.ingest(request(b"retryable expiry")).unwrap();
+    age_chain(&root, &result.parent_id);
+
+    let shelf = OrbShelf::new(format!("{}/shelf", root));
+    let orb_id = OrbId::from_hex(&result.orb_ids[0]).unwrap();
+    let shard = shelf.orb_path(&orb_id).parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    assert!(v.sweep_expiry().is_err());
+
+    let librarian = Connection::open(format!("{}/librarian.db", root)).unwrap();
+    let expired_at: Option<String> = librarian
+        .query_row(
+            "SELECT expired_at FROM orbs WHERE parent_id = ?1",
+            [&result.parent_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(expired_at.is_none());
+    drop(librarian);
+
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(v.sweep_expiry().unwrap().chains_affected, 1);
+}
