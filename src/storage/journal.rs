@@ -50,8 +50,20 @@ impl Journal {
         // Best-effort ADD COLUMN — errors mean the column already exists.
         let _ = conn.execute_batch("ALTER TABLE ingestions ADD COLUMN request_json TEXT");
         let _ = conn.execute_batch(
+            "ALTER TABLE ingestions ADD COLUMN namespace TEXT NOT NULL DEFAULT 'default'",
+        );
+        let _ = conn.execute_batch(
             "ALTER TABLE ingestions ADD COLUMN catalog_registered INTEGER NOT NULL DEFAULT 0",
         );
+        // Versions before this migration serialized the full request here.
+        // Scrub their plaintext chunks on open; recovery only needs metadata.
+        conn.execute(
+            "UPDATE ingestions
+             SET request_json = json_set(request_json, '$.chunks', json('[]'))
+             WHERE request_json IS NOT NULL AND json_valid(request_json)",
+            [],
+        )
+        .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
         restrict_database_files(path)?;
 
         Ok(Self { conn })
@@ -67,14 +79,23 @@ impl Journal {
         parent_id: &str,
         expected_n: u32,
         agent_id: &str,
+        namespace: &str,
         request_json: &str,
     ) -> Result<(), TunnelError> {
         let now = now_iso();
         self.conn
             .execute(
-                "INSERT INTO ingestions (parent_id, agent_id, expected_n, opened_at, request_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![parent_id, agent_id, expected_n, now, request_json],
+                "INSERT INTO ingestions
+                 (parent_id, agent_id, expected_n, opened_at, namespace, request_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    parent_id,
+                    agent_id,
+                    expected_n,
+                    now,
+                    namespace,
+                    request_json
+                ],
             )
             .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
         Ok(())
@@ -102,7 +123,7 @@ impl Journal {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT parent_id, expected_n, request_json
+                "SELECT parent_id, expected_n, namespace, request_json
              FROM ingestions
              WHERE status = 'COMPLETE' AND catalog_registered = 0",
             )
@@ -113,7 +134,8 @@ impl Journal {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, u32>(1)?,
-                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             })
             .map_err(|e| TunnelError::DatabaseError(e.to_string()))?
@@ -121,11 +143,12 @@ impl Journal {
             .map_err(|e| TunnelError::DatabaseError(e.to_string()))?;
 
         let mut entries = Vec::with_capacity(heads.len());
-        for (parent_id, expected_n, request_json) in heads {
+        for (parent_id, expected_n, namespace, request_json) in heads {
             let orb_ids = self.orb_ids_in_sequence(&parent_id)?;
             entries.push(PendingCatalogEntry {
                 parent_id,
                 expected_n,
+                namespace,
                 request_json,
                 orb_ids,
             });
@@ -231,6 +254,7 @@ impl Journal {
 pub struct PendingCatalogEntry {
     pub parent_id: String,
     pub expected_n: u32,
+    pub namespace: String,
     /// Serialized IngestionRequest (minus chunks) captured at open_ingestion time.
     /// None only for ingestions journaled before this column existed.
     pub request_json: Option<String>,

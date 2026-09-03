@@ -355,6 +355,7 @@ pub struct GraphBody {
     pub query: String,
     #[serde(default = "default_hops")]
     pub max_hops: u32,
+    #[allow(dead_code)] // accepted only for wire compatibility; actor is the credential name
     pub agent_id: Option<String>,
 }
 fn default_hops() -> u32 {
@@ -370,6 +371,7 @@ pub struct ConsensusBody {
     pub top_k: usize,
     #[serde(default = "default_hops")]
     pub max_hops: u32,
+    #[allow(dead_code)] // accepted only for wire compatibility; actor is the credential name
     pub agent_id: Option<String>,
 }
 
@@ -387,6 +389,7 @@ pub struct TemporalBody {
     pub from: String,
     pub to: String,
     pub max_tokens: Option<u32>,
+    #[allow(dead_code)] // accepted only for wire compatibility; actor is the credential name
     pub agent_id: Option<String>,
 }
 
@@ -470,6 +473,19 @@ fn ensure_namespace_granted(
         Ok(())
     } else {
         Err((StatusCode::FORBIDDEN, "namespace access denied".into()))
+    }
+}
+
+/// Legacy retrieval modes do not carry a namespace through every candidate
+/// source. A scoped credential must use a namespace-aware endpoint instead.
+fn ensure_global_access(auth: &AuthenticatedKey) -> Result<(), (StatusCode, String)> {
+    if auth.namespace_grants.iter().any(|grant| grant == "*") {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            "this retrieval mode requires an all-namespaces credential".into(),
+        ))
     }
 }
 
@@ -808,6 +824,7 @@ async fn retrieve_document(
     Json(body): Json<DocumentBody>,
 ) -> Result<Json<DocumentResponse>, (StatusCode, String)> {
     enforce_rate_limit(&state, &auth.name, RateLimitedOp::Retrieval)?;
+    ensure_global_access(&auth)?;
 
     let result = state
         .venturi
@@ -832,6 +849,7 @@ async fn retrieve_document_by_id(
     Path(parent_id): Path<String>,
 ) -> Result<Json<DocumentResponse>, (StatusCode, String)> {
     enforce_rate_limit(&state, &auth.name, RateLimitedOp::Retrieval)?;
+    ensure_global_access(&auth)?;
 
     let result = state
         .venturi
@@ -963,6 +981,7 @@ async fn retrieve_document_stream(
     Path(parent_id): Path<String>,
 ) -> Result<Response, (StatusCode, String)> {
     enforce_rate_limit(&state, &auth.name, RateLimitedOp::Retrieval)?;
+    ensure_global_access(&auth)?;
 
     let orb_ids = state
         .venturi
@@ -993,10 +1012,11 @@ async fn retrieve_graph(
     Json(body): Json<GraphBody>,
 ) -> Result<Json<ChunksResponse>, (StatusCode, String)> {
     enforce_rate_limit(&state, &auth.name, RateLimitedOp::Retrieval)?;
+    ensure_global_access(&auth)?;
 
     let result = state
         .venturi
-        .graph_query_with_proof(body.query, body.max_hops, body.agent_id)
+        .graph_query_with_proof(body.query, body.max_hops, Some(auth.name))
         .await
         .map_err(worker_error)?;
 
@@ -1019,6 +1039,7 @@ async fn retrieve_consensus(
     Json(body): Json<ConsensusBody>,
 ) -> Result<Json<ConsensusResponse>, (StatusCode, String)> {
     enforce_rate_limit(&state, &auth.name, RateLimitedOp::Retrieval)?;
+    ensure_global_access(&auth)?;
 
     let result = state
         .venturi
@@ -1027,7 +1048,7 @@ async fn retrieve_consensus(
             body.modes,
             body.top_k,
             body.max_hops,
-            body.agent_id,
+            Some(auth.name),
         )
         .await
         .map_err(worker_error)?;
@@ -1062,6 +1083,7 @@ async fn retrieve_temporal(
     Json(body): Json<TemporalBody>,
 ) -> Result<Json<ChunksResponse>, (StatusCode, String)> {
     enforce_rate_limit(&state, &auth.name, RateLimitedOp::Retrieval)?;
+    ensure_global_access(&auth)?;
 
     let result = state
         .venturi
@@ -1070,7 +1092,7 @@ async fn retrieve_temporal(
             body.from,
             body.to,
             body.max_tokens,
-            body.agent_id,
+            Some(auth.name),
         )
         .await
         .map_err(worker_error)?;
@@ -1350,6 +1372,7 @@ async fn retrieve_foresights(
     Query(query): Query<ForesightQuery>,
 ) -> Result<Json<ForesightsResponse>, (StatusCode, String)> {
     enforce_rate_limit(&state, &auth.name, RateLimitedOp::Retrieval)?;
+    ensure_global_access(&auth)?;
     let foresights = state
         .venturi
         .foresights(query.on)
@@ -1854,6 +1877,25 @@ mod tests {
                 "/retrieve/context",
                 "clinical-key",
                 serde_json::json!({"query": "hello", "namespace": "billing"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn scoped_key_cannot_use_global_document_retrieval() {
+        let (router, _dir) = test_router(vec![ApiKey {
+            name: "clinical-reader".to_string(),
+            value: "clinical-key".to_string(),
+            scope: Scope::Read,
+            namespaces: vec!["clinical".to_string()],
+        }]);
+        let response = router
+            .oneshot(request(
+                "GET",
+                "/retrieve/document/some-parent-id",
+                Some("clinical-key"),
             ))
             .await
             .unwrap();

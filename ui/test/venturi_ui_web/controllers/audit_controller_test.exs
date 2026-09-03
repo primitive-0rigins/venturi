@@ -8,6 +8,8 @@ defmodule VenturiUiWeb.AuditControllerTest do
 
   test "GET /audit?retrieval_audit_id=... renders the proof", %{conn: conn} do
     Req.Test.stub(VenturiUi.VenturiClient, fn conn ->
+      assert conn.query_params["namespace"] == "default"
+
       Req.Test.json(conn, %{
         "proof" => %{
           "retrieval_audit_id" => "abc-123",

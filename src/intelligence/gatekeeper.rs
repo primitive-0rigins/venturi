@@ -197,11 +197,20 @@ impl Gatekeeper {
 
         let parent_id = Uuid::new_v4().to_string();
         let chain_length = req.chunks.len() as u32;
-        let request_json = serde_json::to_string(&req).unwrap_or_default();
+        // Recovery only needs catalog metadata. Never persist plaintext chunks
+        // in the journal alongside the encrypted shelf.
+        let mut recovery_request = serde_json::to_value(&req).unwrap_or_default();
+        recovery_request["chunks"] = serde_json::Value::Array(Vec::new());
+        let request_json = serde_json::to_string(&recovery_request).unwrap_or_default();
 
         // Step 1: Open WAL entry
-        self.journal
-            .open_ingestion(&parent_id, chain_length, &req.agent_id, &request_json)?;
+        self.journal.open_ingestion(
+            &parent_id,
+            chain_length,
+            &req.agent_id,
+            namespace,
+            &request_json,
+        )?;
 
         // Steps 2a–2d: Seal all chunks atomically
         let seal_result = self.seal_chain(&parent_id, chain_length, &req);
@@ -296,7 +305,7 @@ impl Gatekeeper {
                 &entry.parent_id,
                 entry.expected_n,
                 &req,
-                "default",
+                &entry.namespace,
             )
             .is_err()
         {

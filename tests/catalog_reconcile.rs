@@ -77,7 +77,7 @@ fn forge_uncataloged_ingestion(paths: &Paths, parent_id: &str, orb_id: &str) {
 
     let journal = Journal::open(&paths.journal_db).expect("open journal");
     journal
-        .open_ingestion(parent_id, 1, &request.agent_id, &request_json)
+        .open_ingestion(parent_id, 1, &request.agent_id, "clinical", &request_json)
         .expect("open_ingestion");
     journal
         .record_orb(parent_id, orb_id, 1)
@@ -122,6 +122,10 @@ fn reconcile_catalog_recovers_orb_missing_from_librarian() {
         .expect("fetch_chain");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].orb_id, orb_id);
+    assert_eq!(
+        gatekeeper.librarian().chain_namespace(parent_id).unwrap(),
+        Some("clinical".to_string())
+    );
 }
 
 #[test]
@@ -155,5 +159,63 @@ fn normal_ingestion_does_not_need_reconciliation() {
     assert_eq!(
         gatekeeper.reconcile_catalog().expect("reconcile_catalog"),
         0
+    );
+}
+
+#[test]
+fn journal_never_persists_plaintext_chunks() {
+    let dir = TempDir::new().expect("tempdir");
+    let paths = test_paths(&dir);
+    let mut gatekeeper = Gatekeeper::open(gatekeeper_config(&paths)).expect("open gatekeeper");
+    let mut request = test_request("journal privacy");
+    request.chunks = vec![b"journal-plaintext-sentinel".to_vec()];
+    gatekeeper
+        .ingest_in_namespace(request, "clinical")
+        .expect("ingest");
+
+    let conn = rusqlite::Connection::open(&paths.journal_db).expect("open journal database");
+    let request_json: String = conn
+        .query_row("SELECT request_json FROM ingestions", [], |row| row.get(0))
+        .expect("journal request");
+    assert!(!request_json.contains("journal-plaintext-sentinel"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&request_json).unwrap()["chunks"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn opening_journal_scrubs_legacy_plaintext_chunks() {
+    let dir = TempDir::new().expect("tempdir");
+    let paths = test_paths(&dir);
+    Journal::open(&paths.journal_db).expect("create journal");
+
+    let legacy_request = serde_json::json!({
+        "chunks": ["legacy-plaintext-sentinel"],
+        "summary": "legacy metadata"
+    })
+    .to_string();
+    let conn = rusqlite::Connection::open(&paths.journal_db).expect("open journal database");
+    conn.execute(
+        "INSERT INTO ingestions (parent_id, agent_id, expected_n, status, opened_at, request_json)
+         VALUES ('legacy-parent', 'legacy-agent', 1, 'COMPLETE', '0Z', ?1)",
+        [&legacy_request],
+    )
+    .expect("insert legacy journal row");
+    drop(conn);
+
+    Journal::open(&paths.journal_db).expect("reopen journal");
+    let conn = rusqlite::Connection::open(&paths.journal_db).expect("reopen journal database");
+    let request_json: String = conn
+        .query_row(
+            "SELECT request_json FROM ingestions WHERE parent_id = 'legacy-parent'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("scrubbed request");
+    assert!(!request_json.contains("legacy-plaintext-sentinel"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&request_json).unwrap()["chunks"],
+        serde_json::json!([])
     );
 }

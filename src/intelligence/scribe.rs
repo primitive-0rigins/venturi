@@ -238,7 +238,7 @@ impl Scribe {
         failure_categories: &[String],
     ) -> Result<(), TunnelError> {
         let payload = serde_json::json!({
-            "query": query,
+            "query": if crate::auth::hipaa_profile() { None } else { Some(query) },
             "mode": mode,
             "actor_id": actor_id,
             "orbs_matched": orbs_matched,

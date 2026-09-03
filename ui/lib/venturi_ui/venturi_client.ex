@@ -47,7 +47,9 @@ defmodule VenturiUi.VenturiClient do
 
   @doc "GET /audit/:retrieval_audit_id"
   def audit(retrieval_audit_id) do
-    req() |> Req.get(url: "/audit/#{encode_segment(retrieval_audit_id)}") |> respond()
+    req()
+    |> Req.get(url: "/audit/#{encode_segment(retrieval_audit_id)}", params: [namespace: namespace()])
+    |> respond()
   end
 
   @doc "GET /chain/references/:parent_id"
